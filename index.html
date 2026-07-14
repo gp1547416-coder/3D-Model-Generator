@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Model Generator for Toybox Alpha Three</title>
+    <style>
+        :root {
+            --bg: #121212;
+            --panel-bg: #1e1e1e;
+            --text: #ddd;
+            --accent: #ff6b6b;
+            --border: #333;
+        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; }
+        .panel {
+            width: 340px;
+            background: var(--panel-bg);
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            border-right: 1px solid var(--border);
+            overflow-y: auto;
+            height: 100vh;
+        }
+        .panel h2 {
+            font-size: 1.4rem;
+            background: linear-gradient(45deg, #ff6b6b, #feca57);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 4px;
+        }
+        .panel label {
+            font-size: 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #aaa;
+            display: block;
+            margin-bottom: 4px;
+        }
+        input, select, button {
+            width: 100%;
+            padding: 10px;
+            background: #2a2a2a;
+            border: 1px solid var(--border);
+            color: var(--text);
+            border-radius: 8px;
+            font-size: 0.9rem;
+        }
+        button {
+            background: var(--accent);
+            color: #000;
+            font-weight: bold;
+            border: none;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        button:hover { opacity: 0.9; }
+        .slider-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .slider-group input[type="range"] {
+            flex: 1;
+        }
+        .slider-group span {
+            min-width: 45px;
+            text-align: right;
+        }
+        .checkbox-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .checkbox-group input {
+            width: auto;
+        }
+        #viewer {
+            flex: 1;
+            background: #000;
+        }
+    </style>
+</head>
+<body>
+    <div class="panel">
+        <h2>🧸 Toybox Alpha Three Generator</h2>
+        <div>
+            <label>Load from URL (GLB/GLTF)</label>
+            <input type="text" id="modelUrl" placeholder="https://example.com/model.glb">
+            <button id="loadUrlBtn" style="margin-top:6px;">Load Model</button>
+        </div>
+        <hr style="border-color:var(--border);">
+        <div>
+            <label>Or generate a procedural toy robot</label>
+            <button id="generateRobotBtn">🤖 Generate Robot</button>
+        </div>
+        <hr style="border-color:var(--border);">
+        <div class="checkbox-group">
+            <input type="checkbox" id="autoScaleCheckbox" checked>
+            <label for="autoScaleCheckbox" style="display:inline; margin:0;">Auto‑scale to fit Toybox Alpha Three</label>
+        </div>
+        <div>
+            <label>Manual Scale (%)</label>
+            <div class="slider-group">
+                <input type="range" id="scaleSlider" min="10" max="500" value="100" step="1">
+                <span id="scaleValue">100%</span>
+            </div>
+        </div>
+        <div>
+            <label>Toybox Alpha Three assumed volume</label>
+            <small style="color:#aaa;">78 × 78 × 90 mm (adjust in code if needed)</small>
+        </div>
+        <button id="downloadStlBtn">⬇️ Download as STL</button>
+        <small style="color:#aaa; text-align:center;">The STL will be scaled to fit the printer.</small>
+    </div>
+    <div id="viewer"></div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+        // ---- Toybox Alpha Three build volume (mm) ----
+        const BUILD_VOLUME = { x: 78, y: 78, z: 90 };
+
+        // ---- Scene setup ----
+        const viewer = document.getElementById('viewer');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x1a1a1a);
+
+        const camera = new THREE.PerspectiveCamera(45, viewer.clientWidth / viewer.clientHeight, 0.1, 1000);
+        camera.position.set(5, 4, 8);
+        camera.lookAt(0, 0.5, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(viewer.clientWidth, viewer.clientHeight);
+        renderer.shadowMap.enabled = true;
+        viewer.appendChild(renderer.domElement);
+
+        // Lights
+        const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambient);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+        dirLight.position.set(10, 20, 5);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+
+        // Controls
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.target.set(0, 0.5, 0);
+        controls.update();
+
+        // Grid / axes
+        const gridHelper = new THREE.GridHelper(5, 20, 0x333333, 0x222222);
+        scene.add(gridHelper);
+        const buildVolumeBox = new THREE.Box3Helper(
+            new THREE.Box3(
+                new THREE.Vector3(-BUILD_VOLUME.x / 2 / 10, 0, -BUILD_VOLUME.z / 2 / 10),
+                new THREE.Vector3( BUILD_VOLUME.x / 2 / 10, BUILD_VOLUME.y / 10,  BUILD_VOLUME.z / 2 / 10)
+            ),
+            0x00ff00
+        );
+        buildVolumeBox.visible = true;
+        scene.add(buildVolumeBox);
+
+        // Current model group
+        let currentModel = new THREE.Group();
+        scene.add(currentModel);
+
+        // UI elements
+        const urlInput = document.getElementById('modelUrl');
+        const loadUrlBtn = document.getElementById('loadUrlBtn');
+        const generateRobotBtn = document.getElementById('generateRobotBtn');
+        const autoScaleCheckbox = document.getElementById('autoScaleCheckbox');
+        const scaleSlider = document.getElementById('scaleSlider');
+        const scaleValue = document.getElementById('scaleValue');
+        const downloadBtn = document.getElementById('downloadStlBtn');
+
+        // ---- Helper: compute bounding box of a group ----
+        function getGroupBoundingBox(group) {
+            const box = new THREE.Box3().setFromObject(group);
+            return box;
+        }
+
+        // ---- Helper: scale group to fit build volume ----
+        function fitToBuildVolume(group, buildVolumeMm) {
+            const bbox = getGroupBoundingBox(group);
+            const size = new THREE.Vector3();
+            bbox.getSize(size);
+            if (size.x === 0 || size.y === 0 || size.z === 0) return 1;
+
+            // Convert build volume mm to scene units (assume 1 unit = 10 mm)
+            const maxSceneX = buildVolumeMm.x / 10;
+            const maxSceneY = buildVolumeMm.y / 10;
+            const maxSceneZ = buildVolumeMm.z / 10;
+
+            const scaleX = maxSceneX / size.x;
+            const scaleY = maxSceneY / size.y;
+            const scaleZ = maxSceneZ / size.z;
+            const uniformScale = Math.min(scaleX, scaleY, scaleZ);
+            group.scale.set(uniformScale, uniformScale, uniformScale);
+
+            // Center the model inside the volume
+            const center = new THREE.Vector3();
+            bbox.getCenter(center);
+            group.position.set(
+                -center.x * uniformScale,
+                -bbox.min.y * uniformScale, // sit on Y=0
+                -center.z * uniformScale
+            );
+            return uniformScale;
+        }
+
+        // ---- Update manual scale slider ----
+        function updateManualScale(value) {
+            const s = value / 100;
+            currentModel.scale.set(s, s, s);
+            scaleValue.textContent = value + '%';
+        }
+
+        scaleSlider.addEventListener('input', (e) => {
+            const val = parseInt(e.target.value);
+            updateManualScale(val);
+            if (autoScaleCheckbox.checked) {
+                autoScaleCheckbox.checked = false; // disable auto when user touches slider
+            }
+        });
+
+        autoScaleCheckbox.addEventListener('change', () => {
+            if (autoScaleCheckbox.checked) {
+                const s = fitToBuildVolume(currentModel, BUILD_VOLUME);
+                // update slider to reflect scale
+                const percent = Math.round(s * 100);
+                scaleSlider.value = percent;
+                scaleValue.textContent = percent + '%';
+            }
+        });
+
+        // ---- Load external GLB ----
+        const loader = new GLTFLoader();
+        loadUrlBtn.addEventListener('click', () => {
+            const url = urlInput.value.trim();
+            if (!url) return alert('Please enter a valid GLB/GLTF URL.');
+            // Remove old model
+            while (currentModel.children.length) {
+                currentModel.remove(currentModel.children[0]);
+            }
+            loader.load(url,
+                (gltf) => {
+                    currentModel.add(gltf.scene);
+                    if (autoScaleCheckbox.checked) {
+                        const s = fitToBuildVolume(currentModel, BUILD_VOLUME);
+                        const percent = Math.round(s * 100);
+                        scaleSlider.value = percent;
+                        scaleValue.textContent = percent + '%';
+                    }
+                },
+                undefined,
+                (err) => alert('Failed to load model: ' + err.message)
+            );
+        });
+
+        // ---- Generate procedural robot ----
+        function createRobot() {
+            const group = new THREE.Group();
+
+            // Colors
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0x4a90e2, roughness: 0.4 });
+            const jointMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.5 });
+            const eyeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 });
+
+            // Body
+            const body = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.4, 0.9), bodyMat);
+            body.position.y = 1.0;
+            body.castShadow = true;
+            group.add(body);
+
+            // Head
+            const head = new THREE.Mesh(new THREE.SphereGeometry(0.5, 32, 16), bodyMat);
+            head.position.y = 2.0;
+            head.castShadow = true;
+            group.add(head);
+
+            // Eyes
+            const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 8), eyeMat);
+            eyeL.position.set(-0.2, 2.15, 0.4);
+            group.add(eyeL);
+            const eyeR = eyeL.clone();
+            eyeR.position.set(0.2, 2.15, 0.4);
+            group.add(eyeR);
+            // Pupils
+            const pupilMat = new THREE.MeshStandardMaterial({ color: 0x000000 });
+            const pupilL = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 4), pupilMat);
+            pupilL.position.set(-0.2, 2.15, 0.5);
+            group.add(pupilL);
+            const pupilR = pupilL.clone();
+            pupilR.position.set(0.2, 2.15, 0.5);
+            group.add(pupilR);
+
+            // Arms
+            const armMat = new THREE.MeshStandardMaterial({ color: 0x4a90e2, roughness: 0.5 });
+            const armLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.18, 1.2, 8), armMat);
+            armLeft.position.set(-0.75, 1.3, 0);
+            armLeft.castShadow = true;
+            group.add(armLeft);
+            const armRight = armLeft.clone();
+            armRight.position.set(0.75, 1.3, 0);
+            group.add(armRight);
+            // Hands
+            const handMat = new THREE.MeshStandardMaterial({ color: 0xffcc00 });
+            const handL = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), handMat);
+            handL.position.set(-0.75, 0.6, 0);
+            group.add(handL);
+            const handR = handL.clone();
+            handR.position.set(0.75, 0.6, 0);
+            group.add(handR);
+
+            // Legs
+            const legMat = new THREE.MeshStandardMaterial({ color: 0x4a90e2 });
+            const legLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.25, 1.0, 8), legMat);
+            legLeft.position.set(-0.35, 0.3, 0);
+            legLeft.castShadow = true;
+            group.add(legLeft);
+            const legRight = legLeft.clone();
+            legRight.position.set(0.35, 0.3, 0);
+            group.add(legRight);
+            // Feet
+            const footMat = new THREE.MeshStandardMaterial({ color: 0x333333 });
+            const footL = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.15, 0.7), footMat);
+            footL.position.set(-0.35, -0.2, 0.05);
+            group.add(footL);
+            const footR = footL.clone();
+            footR.position.set(0.35, -0.2, 0.05);
+            group.add(footR);
+
+            return group;
+        }
+
+        generateRobotBtn.addEventListener('click', () => {
+            while (currentModel.children.length) {
+                currentModel.remove(currentModel.children[0]);
+            }
+            const robot = createRobot();
+            currentModel.add(robot);
+            if (autoScaleCheckbox.checked) {
+                const s = fitToBuildVolume(currentModel, BUILD_VOLUME);
+                const percent = Math.round(s * 100);
+                scaleSlider.value = percent;
+                scaleValue.textContent = percent + '%';
+            } else {
+                updateManualScale(100);
+                scaleSlider.value = 100;
+                scaleValue.textContent = '100%';
+            }
+        });
+
+        // ---- Download STL ----
+        downloadBtn.addEventListener('click', () => {
+            if (currentModel.children.length === 0) {
+                alert('No model to download. Load or generate one first.');
+                return;
+            }
+            const exporter = new STLExporter();
+            const stlString = exporter.parse(currentModel, { binary: false }); // ASCII STL
+            const blob = new Blob([stlString], { type: 'application/sla' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = 'toybox_model.stl';
+            link.click();
+        });
+
+        // ---- Animation loop ----
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        // ---- Handle window resize ----
+        window.addEventListener('resize', () => {
+            camera.aspect = viewer.clientWidth / viewer.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(viewer.clientWidth, viewer.clientHeight);
+        });
+
+        // Start with a robot by default
+        generateRobotBtn.click();
+    </script>
+</body>
+</html>
